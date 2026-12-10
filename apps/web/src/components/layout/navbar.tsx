@@ -1,6 +1,6 @@
 import { Link, useLocation } from 'wouter';
 import { useQuoteStore } from '@/store';
-import { Menu, X, ChevronRight } from 'lucide-react';
+import { Menu, X, ChevronRight, ShoppingCart } from 'lucide-react';
 import { useState, useEffect } from 'react';
 
 const adminHost = 'admin.pureshadeblinds.co.uk';
@@ -67,10 +67,11 @@ export function Navbar() {
             <Link href="/checkout" className="hidden lg:inline-flex h-11 items-center  px-4 text-sm font-medium tracking-wide text-primary-foreground bg-[#B46A3C] hover:bg-[#B87A3E] transition-colors" onClick={closeMenu}>
               Book a consultation
             </Link>
-            <Link href="/quote" className="group flex items-center gap-2" onClick={closeMenu}>
+            <Link href="/quote" aria-label={`Shopping cart, ${items.length} selected items`} className="group flex items-center gap-2" onClick={closeMenu}>
               <span className="text-sm font-medium tracking-wide hidden xl:inline-block group-hover:text-accent transition-colors">
                 Consultation
               </span>
+              <ShoppingCart aria-hidden="true" className="h-5 w-5 shrink-0 group-hover:text-accent transition-colors" />
               <div className="relative flex items-center justify-center w-10 h-10 rounded-full border border-border group-hover:border-accent group-hover:bg-accent/5 transition-all">
                 <span className="text-xs font-medium">{items.length}</span>
               </div>
