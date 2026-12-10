@@ -1,6 +1,8 @@
+import { FollowUps } from './follow-ups';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, LockKeyhole, LogOut } from 'lucide-react';
+import { NotificationStatus } from './notification-status';
 import { DashboardStats } from './dashboard-stats';
 import { ProductManager } from './product-manager';
 import { QuoteRequestsList } from './quote-requests-list';
@@ -72,6 +74,8 @@ export default function AdminPortal() {
   };
 
   const handleLogout = () => {
+    Object.keys(sessionStorage).filter(key => key.startsWith("consultation-draft-")).forEach(key => sessionStorage.removeItem(key));
+    queryClient.clear();
     if (localPreview) { setEmail(null); queryClient.setQueryData(['admin-identity'], null); void fetch('/api/local/logout', { method: 'POST' }).finally(() => queryClient.setQueryData(['admin-identity'], null)); return; }
     // Clear the Access application session without navigating to its managed
     // logout screen, then return the user to the public website.
@@ -164,7 +168,7 @@ export default function AdminPortal() {
       {view === 'dashboard' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           <div className="lg:col-span-1 space-y-8">
-            <DashboardStats />
+            <DashboardStats /><FollowUps /><NotificationStatus />
           </div>
           <div className="lg:col-span-2">
             <ProductManager />

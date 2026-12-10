@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 
 type RecordData = Record<string, any>;
-type Preview = { products: RecordData[]; gallery: RecordData[]; requests: RecordData[]; settings: RecordData; audit: RecordData[]; refreshedAt: string | null; importedAt: string | null };
+type Preview = { followUps?: RecordData[]; notesHistory?: RecordData[]; settingsHistory?: RecordData[]; products: RecordData[]; gallery: RecordData[]; requests: RecordData[]; settings: RecordData; audit: RecordData[]; refreshedAt: string | null; importedAt: string | null };
 const storePath = resolve(import.meta.dirname, '../../.local/preview-data.json');
 const isActiveRequest = (request: RecordData) => !['cancelled', 'completed'].includes(request.status);
 function slotConflict(requests: RecordData[], candidate: RecordData) {
@@ -27,7 +27,12 @@ function respond(res: ServerResponse, status: number, value: unknown, headers: R
 }
 async function input(req: IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  let total = 0;
+  for await (const chunk of req) {
+    const bytes = Buffer.from(chunk); total += bytes.length;
+    if (total > 26 * 1024 * 1024) throw new Error('File is too large');
+    chunks.push(bytes);
+  }
   const buffer = Buffer.concat(chunks);
   if (buffer.length > 26 * 1024 * 1024) throw new Error('File is too large');
   if (req.headers['content-type']?.startsWith('multipart/form-data')) {
@@ -72,6 +77,9 @@ export function localPreviewPlugin(): Plugin {
         if (path === '/api/appointment-availability' && method === 'GET') { const date = new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('date'); return respond(res, 200, { date, unavailableTimeWindows: data.requests.filter(r => r.preferredDate?.slice(0, 10) === date && !['cancelled', 'completed'].includes(r.status)).map(r => r.preferredTimeWindow) }); }
         if (path === '/api/quote-requests' && method === 'POST') {
           const body = await input(req);
+          if (typeof body.postcode !== 'string' || !/^(GIR 0AA|[A-Z]{1,2}[0-9][A-Z0-9]? ?[0-9][A-Z]{2})$/i.test(body.postcode.trim())) return respond(res, 400, { error: 'Enter a full UK postcode' });
+          const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+          if (typeof body.preferredDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.preferredDate) || body.preferredDate < today) return respond(res, 400, { error: 'Choose today or a future appointment date' });
           const current = load();
           const id = current.requests.reduce((nextId, request) => Math.max(nextId, request.id + 1), Date.now());
           const entry = { ...body, id, status: 'pending', adminNotes: '', customerMessage: body.customerMessage || '', createdAt: new Date().toISOString(), widthCm: null, dropCm: null };
@@ -81,6 +89,16 @@ export function localPreviewPlugin(): Plugin {
           return respond(res, 201, entry);
         }
         if (!authorized) return respond(res, 401, { error: 'Local admin sign-in required' });
+        if (path === '/api/admin/follow-ups' && method === 'GET') return respond(res, 200, (data.followUps || []).flatMap(row => { const request = data.requests.find(item => item.id === row.consultation_id && isActiveRequest(item)); return request ? [{ ...row, name: request.name }] : []; }).sort((a,b) => a.due_date.localeCompare(b.due_date)).slice(0,100));
+        const followUpMatch = path.match(/^\/api\/admin\/consultations\/(\d+)\/follow-up$/);
+        if (followUpMatch) {
+          const id = Number(followUpMatch[1]);
+          if (method === 'GET') return respond(res, 200, data.followUps?.find(row => row.consultation_id === id) || null);
+          if (method === 'PATCH') { const inputData = await input(req); data.followUps = (data.followUps || []).filter(row => row.consultation_id !== id); const entry = { consultation_id: id, due_date: inputData.due_date, assigned_to: inputData.assigned_to }; if (inputData.due_date) data.followUps.push(entry); save(data); return respond(res, 200, inputData.due_date ? entry : null); }
+        }
+        if (path === '/api/admin/site-settings/history' && method === 'GET') return respond(res, 200, data.settingsHistory || []);
+        if (/^\/api\/admin\/consultations\/\d+\/notes-history$/.test(path) && method === 'GET') return respond(res, 200, (data.notesHistory || []).filter(row => row.consultationId === Number(path.split('/')[4])).slice(0, 30));
+        if (path === '/api/admin/notifications' && method === 'GET') return respond(res, 200, []);
         if (path === '/api/admin/me') return respond(res, 200, { email: 'admin (local preview)' });
         if (path === '/api/local/status') return respond(res, 200, { refreshedAt: data.refreshedAt, importedAt: data.importedAt, products: data.products.length, gallery: data.gallery.length, requests: data.requests.length });
         if (path === '/api/admin/quote-requests.csv' && method === 'GET') {
@@ -91,10 +109,17 @@ export function localPreviewPlugin(): Plugin {
         }
         if (path === '/api/local/refresh-public' && method === 'POST') { const [products, gallery, settings] = await Promise.all(['products', 'gallery', 'site-settings'].map(async name => { const response = await fetch(`https://pureshadeblinds.co.uk/api/${name}`); if (!response.ok) throw new Error(`Live ${name} request failed`); return response.json(); })); data.products = products; data.gallery = gallery; data.settings = settings; data.refreshedAt = new Date().toISOString(); save(data); return respond(res, 200, { refreshedAt: data.refreshedAt, products: data.products.length, gallery: data.gallery.length }); }
         if (path === '/api/local/import-consultations' && method === 'POST') { const { csv } = await input(req); if (typeof csv !== 'string' || csv.length > 5_000_000) return respond(res, 400, { error: 'Invalid CSV file' }); const rows = parseCsv(csv); const expected = ['ID', 'Created', 'Status', 'Name', 'Email', 'Phone', 'Postcode', 'Preferred date', 'Preferred time', 'Products', 'Customer message', 'Admin notes']; if (JSON.stringify(rows[0]) !== JSON.stringify(expected)) return respond(res, 400, { error: 'Choose consultations.csv exported from the live admin page.' }); data.requests = rows.slice(1).map(row => ({ id: Number(row[0]), createdAt: row[1], status: row[2], name: row[3], email: row[4], phone: row[5], postcode: row[6], preferredDate: row[7], preferredTimeWindow: row[8], items: row[9].split(';').map((s: string) => s.trim()).filter(Boolean).map((name: string) => { const product = data.products.find(p => p.name === name); return { productId: product?.id || 0, productName: name, category: product?.category || 'roller' }; }), customerMessage: row[10], adminNotes: row[11], widthCm: null, dropCm: null })); data.importedAt = new Date().toISOString(); save(data); return respond(res, 200, { importedAt: data.importedAt, requests: data.requests.length }); }
-        if (path === '/api/quote-requests' && method === 'GET') return respond(res, 200, data.requests);
+        if (path === '/api/quote-requests' && method === 'GET') {
+          const params = new URL(req.url || '/', 'http://127.0.0.1').searchParams;
+          const search = (params.get('search') || '').toLowerCase();
+          const page = Math.max(0, Number(params.get('page')) || 0);
+          const limit = Math.min(500, Math.max(1, Number(params.get('limit')) || 500));
+          const rows = data.requests.filter(row => (!params.get('from') || row.preferredDate.slice(0,10) >= params.get('from')!) && (!params.get('to') || row.preferredDate.slice(0,10) <= params.get('to')!) && ['name','email','phone','postcode','status'].some(key => String(row[key]).toLowerCase().includes(search)));
+          return respond(res, 200, rows.sort((a,b) => b.createdAt.localeCompare(a.createdAt) || b.id-a.id).slice(page*limit, (page+1)*limit));
+        }
         if (path === '/api/quote-requests/summary') return respond(res, 200, { totalPending: data.requests.filter(r => r.status === 'pending').length, totalThisWeek: data.requests.filter(r => Date.parse(r.createdAt) > Date.now() - 7 * 86400000).length, totalItemsRequested: data.requests.reduce((n, r) => n + (r.items?.length || 0), 0) });
         if (path === '/api/admin/audit-events') return respond(res, 200, data.audit);
-        if (path === '/api/admin/site-settings' && method === 'PATCH') { data.settings = { ...data.settings, ...await input(req) }; save(data); return respond(res, 200, data.settings); }
+        if (path === '/api/admin/site-settings' && method === 'PATCH') { data.settingsHistory = [{ id: Date.now(), settings: data.settings, createdAt: new Date().toISOString() }, ...(data.settingsHistory || [])].slice(0,50); data.settings = { ...data.settings, ...await input(req) }; save(data); return respond(res, 200, data.settings); }
         const collection = path.match(/^\/api\/(products|quote-requests|gallery)\/(\d+)$/); const item = collection && (collection[1] === 'quote-requests' ? data.requests : collection[1] === 'products' ? data.products : data.gallery); const index = item?.findIndex(x => x.id === Number(collection?.[2])) ?? -1;
         if (collection && index >= 0 && method === 'GET') return respond(res, 200, item![index]);
         if (collection?.[1] === 'quote-requests' && method === 'PATCH') {
@@ -103,7 +128,10 @@ export function localPreviewPlugin(): Plugin {
           const requestIndex = current.requests.findIndex(request => request.id === Number(collection[2]));
           if (requestIndex < 0) return respond(res, 404, { error: 'Consultation not found' });
           const original = current.requests[requestIndex];
+          if (updates.expectedAdminNotes !== undefined && updates.expectedAdminNotes !== (original.adminNotes || '')) return respond(res, 409, { error: 'This consultation changed. Keep a copy of your notes, refresh, and review the latest version.' });
+          delete updates.expectedAdminNotes;
           const updated = { ...original, ...updates, id: original.id };
+          if (updated.adminNotes !== original.adminNotes) current.notesHistory = [{ id: Date.now(), consultationId: original.id, notes: original.adminNotes || '', created_at: new Date().toISOString() }, ...(current.notesHistory || [])];
           const changedSlot = original.preferredDate?.slice(0, 10) !== updated.preferredDate?.slice(0, 10)
             || original.preferredTimeWindow !== updated.preferredTimeWindow || !isActiveRequest(original);
           if (changedSlot && slotConflict(current.requests, updated)) {

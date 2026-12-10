@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "pnpm dlx wrangler dev",
-    "deploy": "pnpm dlx wrangler deploy",
-    "cf-typegen": "pnpm dlx wrangler types",
-    "db:create": "pnpm dlx wrangler d1 create aldergate",
-    "db:migrate": "pnpm dlx wrangler d1 migrations apply aldergate --remote",
-    "db:migrate:local": "pnpm dlx wrangler d1 migrations apply aldergate --local",
+    "dev": "pnpm dlx wrangler@4.172.1 dev",
+    "deploy": "pnpm dlx wrangler@4.172.1 deploy",
+    "cf-typegen": "pnpm dlx wrangler@4.172.1 types",
+    "db:create": "pnpm dlx wrangler@4.172.1 d1 create aldergate",
+    "db:migrate": "pnpm dlx wrangler@4.172.1 d1 migrations apply aldergate --remote",
+    "db:migrate:local": "pnpm dlx wrangler@4.172.1 d1 migrations apply aldergate --local",
     "build": "node ./build.mjs",
     "start": "node --env-file=../../.env --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"

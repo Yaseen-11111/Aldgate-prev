@@ -5,16 +5,6 @@
 @custom-variant dark (&:is(.dark *));
 
 /* src/index.css */
-@media (min-width: 768px) {
-  ::-webkit-scrollbar {
-    display: none;
-  }
-  html {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
-}
-
 @theme inline {
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
@@ -264,5 +254,14 @@
   .border.active-elevate-2:not(.no-active-interaction-elevate)::after,
   .border.hover-elevate:not(.no-hover-interaction-elevate)::after {
     inset: -1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

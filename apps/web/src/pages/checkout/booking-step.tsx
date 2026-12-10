@@ -59,7 +59,7 @@ export function BookingStep({ form, isSubmitting }: BookingStepProps) {
           render={({ field }) => (
             <FormItem>
               <FormLabel>Full Name</FormLabel>
-              <FormControl><Input {...field} /></FormControl>
+              <FormControl><Input autoComplete="name" {...field} /></FormControl>
               <FormMessage />
             </FormItem>
           )}
@@ -71,7 +71,7 @@ export function BookingStep({ form, isSubmitting }: BookingStepProps) {
           render={({ field }) => (
             <FormItem>
               <FormLabel>Phone Number</FormLabel>
-              <FormControl><Input type="tel" {...field} /></FormControl>
+              <FormControl><Input type="tel" autoComplete="tel" {...field} /></FormControl>
               <FormMessage />
             </FormItem>
           )}
@@ -83,7 +83,7 @@ export function BookingStep({ form, isSubmitting }: BookingStepProps) {
           render={({ field }) => (
             <FormItem className="md:col-span-2">
               <FormLabel>Email Address</FormLabel>
-              <FormControl><Input type="email" {...field} /></FormControl>
+              <FormControl><Input type="email" autoComplete="email" {...field} /></FormControl>
               <FormMessage />
             </FormItem>
           )}
@@ -99,7 +99,7 @@ export function BookingStep({ form, isSubmitting }: BookingStepProps) {
           render={({ field }) => (
             <FormItem className="md:col-span-2">
               <FormLabel>Postcode</FormLabel>
-              <FormControl><Input {...field} placeholder="e.g. SW1A 1AA" /></FormControl>
+              <FormControl><Input {...field} autoComplete="postal-code" placeholder="e.g. GU15 3AA" /></FormControl>
               <FormDescription>Required to assign the correct local advisor.</FormDescription>
               <FormMessage />
             </FormItem>
@@ -136,6 +136,7 @@ export function BookingStep({ form, isSubmitting }: BookingStepProps) {
                   <SelectItem value="Evening (4pm - 7pm)" disabled={unavailableTimeWindows.includes('Evening (4pm - 7pm)')}>Evening (4pm - 7pm){unavailableTimeWindows.includes('Evening (4pm - 7pm)') ? ' — unavailable' : ''}</SelectItem>
                 </SelectContent>
               </Select>
+              {availability.isError && <p role="alert" className="text-sm text-destructive">Availability could not be checked. <button type="button" className="underline" onClick={() => void availability.refetch()}>Try again</button></p>}
               {availability.isFetching && <FormDescription>Checking available times…</FormDescription>}
               <FormMessage />
             </FormItem>

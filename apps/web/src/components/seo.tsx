@@ -21,6 +21,9 @@ export function Seo() {
 
   useEffect(() => {
     document.title = metadata.title;
+    document.querySelector('meta[name="robots"]')?.setAttribute('content', (['/admin', '/quote', '/checkout'].includes(path) || !pageMetadata.some(page => page.matches(path))) ? 'noindex, nofollow' : 'index, follow');
+    for (const key of ['og:title', 'twitter:title']) document.querySelector(`meta[property="${key}"], meta[name="${key}"]`)?.setAttribute('content', metadata.title);
+    for (const key of ['og:description', 'twitter:description']) document.querySelector(`meta[property="${key}"], meta[name="${key}"]`)?.setAttribute('content', metadata.description);
     const description = document.querySelector('meta[name="description"]');
     description?.setAttribute('content', metadata.description);
     document.querySelector('link[rel="canonical"]')?.setAttribute('href', canonical);

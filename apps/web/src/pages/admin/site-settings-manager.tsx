@@ -1,3 +1,4 @@
+import { SettingsHistory } from './edit-history';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Save } from 'lucide-react';
@@ -89,6 +90,7 @@ export function SiteSettingsManager() {
         <h2 className="text-3xl font-serif mb-2">Website content</h2>
         <p className="text-foreground/70 font-light">Update the public contact details, social links, and the main headings and copy without editing code.</p>
       </div>
+      <SettingsHistory />
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 border border-border bg-white p-5 md:p-8">
         {fields.map(({ key, label, multiline, hint }) => (
           <label key={key} className={`block ${multiline ? 'md:col-span-2' : ''}`}>

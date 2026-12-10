@@ -1,3 +1,4 @@
+import { pageMetadata, renderMetadata } from './page-metadata';
 import {
   CreateProductBody,
   CreateProductResponse,
@@ -210,6 +211,7 @@ const galleryMediaTypes: Record<string, { type: GalleryMedia["type"]; extension:
 
 const jsonHeaders = {
   "content-type": "application/json; charset=utf-8",
+  "cache-control": "no-store",
 };
 
 const securityHeaders = {
@@ -453,7 +455,21 @@ async function recordAuditEvent(request: Request, env: Env, action: string, targ
 
 async function body(request: Request): Promise<unknown> {
   try {
-    return await request.json();
+    const reader = request.body?.getReader();
+    if (!reader) return undefined;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 65536) { await reader.cancel(); return undefined; }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return undefined;
   }
@@ -516,7 +532,7 @@ async function sendBookingNotification(env: Env, booking: QuoteRequestRow): Prom
   const recipient = env.BOOKING_NOTIFICATION_EMAIL?.trim();
   if (!apiKey || !from || !recipient) {
     console.warn("Resend notification skipped because RESEND_API_KEY, RESEND_FROM, or BOOKING_NOTIFICATION_EMAIL is missing");
-    return;
+    throw new Error("Notification email configuration is incomplete");
   }
 
   const name = escapeHtml(booking.name);
@@ -542,6 +558,7 @@ async function sendBookingNotification(env: Env, booking: QuoteRequestRow): Prom
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
+      signal: AbortSignal.timeout(15000),
       headers: {
         authorization: `Bearer ${apiKey}`,
         "content-type": "application/json",
@@ -557,9 +574,10 @@ async function sendBookingNotification(env: Env, booking: QuoteRequestRow): Prom
         html: `<h1>New consultation request</h1><p><strong>Customer:</strong> ${name}</p><p><strong>Email:</strong> ${email}<br><strong>Phone:</strong> ${phone}<br><strong>Postcode:</strong> ${postcode}</p><p><strong>Preferred appointment:</strong> ${date}, ${timeWindow}<br><strong>Products:</strong> ${items}</p><p><strong>Message:</strong><br>${message}</p>`,
       }),
     });
-    if (!response.ok) console.error("Resend notification failed", response.status);
+    if (!response.ok) throw new Error(`Notification provider returned ${response.status}`);
   } catch (exception) {
     console.error("Resend notification request failed", exception);
+    throw new Error("Notification delivery failed");
   }
 }
 
@@ -570,11 +588,73 @@ function validId(pathname: string, prefix: string): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-async function handleApi(request: Request, env: Env): Promise<Response> {
+async function deliverNotifications(env: Env): Promise<void> {
+  await env.DB.prepare("UPDATE booking_notifications SET status = 'failed', last_error = 'Retry limit reached' WHERE status = 'pending' AND attempts >= 8 AND next_attempt_at <= datetime('now')").run();
+  const pending = await env.DB.prepare("SELECT booking_id FROM booking_notifications WHERE status = 'pending' AND next_attempt_at <= datetime('now') AND attempts < 8 ORDER BY booking_id LIMIT 10").all<{ booking_id: number }>();
+  for (const job of pending.results ?? []) {
+    const claimed = await env.DB.prepare("UPDATE booking_notifications SET attempts = attempts + 1, next_attempt_at = datetime('now', '+10 minutes') WHERE booking_id = ? AND status = 'pending' AND next_attempt_at <= datetime('now') RETURNING attempts").bind(job.booking_id).first<{ attempts: number }>();
+    if (!claimed) continue;
+    const booking = await env.DB.prepare("SELECT * FROM quote_requests WHERE id = ?").bind(job.booking_id).first<QuoteRequestRow>();
+    if (!booking) continue;
+    try {
+      await sendBookingNotification(env, booking);
+      await env.DB.prepare("UPDATE booking_notifications SET status = 'sent', last_error = NULL WHERE booking_id = ?").bind(job.booking_id).run();
+    } catch {
+      await env.DB.prepare("UPDATE booking_notifications SET status = ?, last_error = 'Delivery failed; check email configuration and provider logs' WHERE booking_id = ?")
+        .bind(claimed.attempts >= 8 ? 'failed' : 'pending', job.booking_id).run();
+    }
+  }
+}
+
+async function handleApi(request: Request, env: Env, context: { waitUntil(task: Promise<unknown>): void }): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: jsonHeaders });
 
   const url = new URL(request.url);
   const { pathname } = url;
+
+  if (pathname === "/api/admin/follow-ups" && request.method === "GET") {
+    const forbidden = await requireAdmin(request, env);
+    if (forbidden) return forbidden;
+    const rows = await env.DB.prepare("SELECT f.*, q.name FROM consultation_followups f JOIN quote_requests q ON q.id = f.consultation_id WHERE q.status NOT IN ('completed', 'cancelled') ORDER BY f.due_date LIMIT 100").all();
+    return json(rows.results ?? []);
+  }
+  const followUpMatch = pathname.match(/^\/api\/admin\/consultations\/(\d+)\/follow-up$/);
+  if (followUpMatch) {
+    const forbidden = await requireAdmin(request, env);
+    if (forbidden) return forbidden;
+    const id = Number(followUpMatch[1]);
+    if (request.method === "GET") return json(await env.DB.prepare("SELECT * FROM consultation_followups WHERE consultation_id = ?").bind(id).first());
+    if (request.method === "PATCH") {
+      const input = await body(request) as { due_date?: unknown; assigned_to?: unknown } | undefined;
+      if (!input || typeof input.due_date !== 'string' || typeof input.assigned_to !== 'string' || input.assigned_to.length > 120) return error("Invalid follow-up details", 400);
+      if (input.due_date === '') { await env.DB.prepare("DELETE FROM consultation_followups WHERE consultation_id = ?").bind(id).run(); return json(null); }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(input.due_date) || !Number.isFinite(Date.parse(input.due_date))) return error("Choose a valid follow-up date", 400);
+      await env.DB.prepare("INSERT INTO consultation_followups(consultation_id, due_date, assigned_to) VALUES (?, ?, ?) ON CONFLICT(consultation_id) DO UPDATE SET due_date=excluded.due_date, assigned_to=excluded.assigned_to, updated_at=CURRENT_TIMESTAMP").bind(id, input.due_date, input.assigned_to.trim()).run();
+      await recordAuditEvent(request, env, 'updated follow-up', 'consultation', id);
+      return json({ consultation_id: id, due_date: input.due_date, assigned_to: input.assigned_to });
+    }
+  }
+
+  if (pathname === "/api/admin/site-settings/history" && request.method === "GET") {
+    const forbidden = await requireAdmin(request, env);
+    if (forbidden) return forbidden;
+    const rows = await env.DB.prepare("SELECT id, value, created_at FROM site_settings_history ORDER BY id DESC LIMIT 50").all<{ id: number; value: string; created_at: string }>();
+    return json((rows.results ?? []).map(row => ({ id: row.id, settings: JSON.parse(row.value), createdAt: row.created_at })));
+  }
+  const notesMatch = pathname.match(/^\/api\/admin\/consultations\/(\d+)\/notes-history$/);
+  if (notesMatch && request.method === "GET") {
+    const forbidden = await requireAdmin(request, env);
+    if (forbidden) return forbidden;
+    const rows = await env.DB.prepare("SELECT id, notes, created_at FROM consultation_note_history WHERE consultation_id = ? ORDER BY id DESC LIMIT 30").bind(Number(notesMatch[1])).all();
+    return json(rows.results ?? []);
+  }
+
+  if (pathname === "/api/admin/notifications" && request.method === "GET") {
+    const forbidden = await requireAdmin(request, env);
+    if (forbidden) return forbidden;
+    const rows = await env.DB.prepare("SELECT booking_id, status, attempts, last_error FROM booking_notifications ORDER BY booking_id DESC LIMIT 100").all();
+    return json(rows.results ?? []);
+  }
 
   if (request.method === "GET" && pathname === "/api/healthz") return json({ status: "ok" });
 
@@ -824,13 +904,17 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       return error("Select a valid appointment time window", 400);
     }
     const date = input.preferredDate.toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    if (date < today) return error("Choose today or a future appointment date", 400);
+    if (!/^(GIR 0AA|[A-Z]{1,2}[0-9][A-Z0-9]? ?[0-9][A-Z]{2})$/i.test(input.postcode.trim())) return error("Enter a full UK postcode", 400);
+    if (input.name.length > 150 || input.phone.length > 40 || input.email.length > 254 || (input.customerMessage?.length ?? 0) > 2000) return error("Contact details exceed the allowed length", 400);
     const availability = await env.DB.prepare("SELECT id FROM quote_requests WHERE preferred_date = ? AND preferred_time_window = ? AND status NOT IN ('completed', 'cancelled') LIMIT 1")
       .bind(date, input.preferredTimeWindow).first<{ id: number }>();
     if (availability) return error("That appointment slot has just been taken. Please choose another time.", 409);
     const inserted = await env.DB.prepare("INSERT INTO quote_requests (items, width_cm, drop_cm, name, phone, email, postcode, preferred_date, preferred_time_window, customer_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(JSON.stringify(input.items), null, null, input.name, input.phone, input.email, input.postcode, date, input.preferredTimeWindow, input.customerMessage ?? "").run();
     const row = await env.DB.prepare("SELECT * FROM quote_requests WHERE id = ?").bind(inserted.meta?.last_row_id).first<QuoteRequestRow>();
-    if (row) await sendBookingNotification(env, row);
+    if (row) context.waitUntil(deliverNotifications(env));
     return row ? json(CreateQuoteRequestResponse.parse(quoteRequestFromRow(row)), 201) : error("Quote request could not be created", 500);
   }
 
@@ -848,7 +932,14 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   if (pathname === "/api/quote-requests" && request.method === "GET") {
     const forbidden = await requireAdmin(request, env);
     if (forbidden) return forbidden;
-    const result = await env.DB.prepare("SELECT * FROM quote_requests ORDER BY created_at DESC").all<QuoteRequestRow>();
+    const page = Math.max(0, Number(url.searchParams.get("page")) || 0);
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 500));
+    if (!Number.isInteger(page) || !Number.isInteger(limit)) return error("Invalid pagination", 400);
+    const search = (url.searchParams.get("search") ?? "").slice(0, 150);
+    const from = url.searchParams.get("from") || "0000-01-01";
+    const to = url.searchParams.get("to") || "9999-12-31";
+    const result = await env.DB.prepare("SELECT * FROM quote_requests WHERE preferred_date >= ? AND preferred_date <= ? AND (name LIKE ? OR email LIKE ? OR phone LIKE ? OR postcode LIKE ? OR status LIKE ?) ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+      .bind(from, to, ...Array(5).fill(`%${search}%`), limit, page * limit).all<QuoteRequestRow>();
     return json(ListQuoteRequestsResponse.parse((result.results ?? []).map(quoteRequestFromRow)));
   }
 
@@ -870,7 +961,10 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   if (quoteId !== null && request.method === "PATCH") {
     const forbidden = await requireAdmin(request, env);
     if (forbidden) return forbidden;
-    const parsed = UpdateQuoteRequestBody.safeParse(await body(request));
+    const raw = await body(request);
+    const expectedNotes = raw && typeof raw === 'object' && 'expectedAdminNotes' in raw ? (raw as { expectedAdminNotes: unknown }).expectedAdminNotes : undefined;
+    if (expectedNotes !== undefined && typeof expectedNotes !== 'string') return error("Invalid note version", 400);
+    const parsed = UpdateQuoteRequestBody.safeParse(raw);
     if (!parsed.success) return error(parsed.error.message, 400);
     const fields = [
       ["name", parsed.data.name], ["phone", parsed.data.phone], ["email", parsed.data.email], ["postcode", parsed.data.postcode],
@@ -879,7 +973,11 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     ].flatMap(([field, value]) => value === undefined ? [] : [[field, value] as [string, unknown]]);
     if (fields.length === 0) return error("At least one field must be provided", 400);
     const update = `UPDATE quote_requests SET ${fields.map(([field]) => `${field} = ?`).join(", ")} WHERE id = ?`;
-    const result = await env.DB.prepare(update).bind(...fields.map(([, value]) => value), quoteId).run();
+    const guardedUpdate = expectedNotes === undefined ? update : `${update} AND admin_notes = ?`;
+    const values = [...fields.map(([, value]) => value), quoteId];
+    if (expectedNotes !== undefined) values.push(expectedNotes);
+    const result = await env.DB.prepare(guardedUpdate).bind(...values).run();
+    if (!result.meta?.changes && expectedNotes !== undefined) return error("This consultation changed since you opened it. Keep a copy of your notes, refresh, and review the latest version before saving.", 409);
     if (!result.meta?.changes) return error("Quote request not found", 404);
     const row = await env.DB.prepare("SELECT * FROM quote_requests WHERE id = ?").bind(quoteId).first<QuoteRequestRow>();
     await recordAuditEvent(request, env, "updated", "consultation", quoteId);
@@ -897,7 +995,10 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async scheduled(_event: unknown, env: Env): Promise<void> {
+    await deliverNotifications(env);
+  },
+  async fetch(request: Request, env: Env, context: { waitUntil(task: Promise<unknown>): void }): Promise<Response> {
     try {
       const url = new URL(request.url);
       // Use one public hostname so crawlers do not index duplicate www and apex pages.
@@ -909,10 +1010,25 @@ export default {
         return new Response(null, { status: redirect.status, headers });
       }
       const { pathname } = url;
-      const response = pathname.startsWith("/api/") || pathname === "/sitemap.xml"
-        ? await handleApi(request, env)
+      if (pathname.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+        const origin = request.headers.get("origin");
+        if (origin && origin !== url.origin) return error("Cross-site requests are not allowed", 403);
+      }
+      let response = pathname.startsWith("/api/") || pathname === "/sitemap.xml"
+        ? await handleApi(request, env, context)
         : await env.ASSETS.fetch(request);
+      if (request.method === "GET" && !pathname.startsWith("/api/") && response.headers.get("content-type")?.includes("text/html")) {
+        const productId = validId(pathname, "/catalog");
+        const product = productId === null ? undefined : await env.DB.prepare("SELECT name, description FROM products WHERE id = ?").bind(productId).first<{ name: string; description: string }>();
+        const metadata = pageMetadata(pathname, product);
+        const html = renderMetadata(await response.text(), pathname, metadata);
+        const pageHeaders = new Headers(response.headers);
+        pageHeaders.delete("content-length");
+        pageHeaders.delete("etag");
+        response = new Response(html, { status: metadata.found ? 200 : 404, headers: pageHeaders });
+      }
       const headers = new Headers(response.headers);
+      if (pathname.startsWith("/api/")) headers.set("cache-control", "no-store");
       for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     } catch (exception) {

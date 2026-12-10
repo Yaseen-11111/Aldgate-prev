@@ -9,6 +9,7 @@
     "run_worker_first": true,
     "not_found_handling": "single-page-application"
   },
+  "triggers": { "crons": ["*/5 * * * *"] },
   "vars": {
     "CF_ACCESS_TEAM_DOMAIN": "plain-limit-d106.cloudflareaccess.com"
   },

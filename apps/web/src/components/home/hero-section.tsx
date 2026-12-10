@@ -51,9 +51,12 @@ export function HeroSection() {
               {settings.heroBookingLabel}
             </Link><InlineEditButton field="heroBookingLabel" label="booking button" value={settings.heroBookingLabel} /></div>
           </div>
-          <p className="mt-5 text-sm text-foreground/80">
+          <details className="mt-5 max-w-xl text-sm text-foreground/80">
+            <summary className="cursor-pointer py-2 font-medium">View consultation coverage and postcodes</summary>
+            <p className="mt-2 leading-relaxed">
             <EditableText field="serviceArea" label="service area" value={settings.serviceArea} />
-          </p>
+            </p>
+          </details>
         </div>
       </div>
     </section>

@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useSafeUpdateRequest } from '@/hooks/use-safe-update-request';
+import { useDeferredValue, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   QuoteRequest,
   QuoteRequestStatus,
-  useUpdateQuoteRequest,
   useDeleteQuoteRequest,
   getListQuoteRequestsQueryKey,
 } from '@workspace/api-client-react';
@@ -25,16 +25,16 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 export function QuoteRequestsList() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { data: requests, isLoading, error, refetch } = useAdminQuoteRequests();
-  const updateRequest = useUpdateQuoteRequest();
+  const [page, setPage] = useState(0);
+  const [searchQuery, setSearch] = useState('');
+  const search = useDeferredValue(searchQuery);
+  const setSearchQuery = (value: string) => { setSearch(value); setPage(0); };
+  const { data: requests, isLoading, error, refetch } = useAdminQuoteRequests({ page, search });
+  const filteredRequests = requests ?? [];
+  const updateRequest = useSafeUpdateRequest();
   const deleteRequest = useDeleteQuoteRequest();
+  const [originalNotes, setOriginalNotes] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
-
-  // Search hook filtering across customer name, email, phone, postcode, and status
-  const { searchQuery, setSearchQuery, filteredItems: filteredRequests } = useSearch(
-      requests,
-      ['name', 'email', 'phone', 'postcode', 'status']
-  );
 
   const form = useForm<RequestEditFormValues>({
     resolver: zodResolver(requestEditSchema),
@@ -44,6 +44,7 @@ export function QuoteRequestsList() {
       queryClient.invalidateQueries({ queryKey: getListQuoteRequestsQueryKey() });
 
   const startEdit = (request: QuoteRequest) => {
+    setOriginalNotes(request.adminNotes ?? "");
     setEditingId(request.id);
     form.reset({
       name: request.name,
@@ -61,7 +62,7 @@ export function QuoteRequestsList() {
 
   const onSaveEdit = (data: RequestEditFormValues) => {
     if (!editingId) return;
-    updateRequest.mutate({ id: editingId, data }, {
+    updateRequest.mutate({ id: editingId, data: { ...data, expectedAdminNotes: originalNotes } }, {
       onSuccess: () => {
         toast({ title: 'Consultation request updated' });
         setEditingId(null);
@@ -93,6 +94,12 @@ export function QuoteRequestsList() {
 
   return (
       <div>
+        <div className="mb-4 flex items-center gap-4">
+          <button className="min-h-10 border px-4 disabled:opacity-40" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+          <span>Page {page + 1}</span>
+          <button className="min-h-10 border px-4 disabled:opacity-40" disabled={(requests?.length ?? 0) < 50} onClick={() => setPage(page + 1)}>Next</button>
+          <button className="min-h-10 underline" onClick={() => void refetch()}>Refresh</button>
+        </div>
         {/* Header and Controls */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <h2 className="text-2xl font-serif">Consultation Requests</h2>
@@ -115,7 +122,7 @@ export function QuoteRequestsList() {
         {/* Empty States */}
         {requests?.length === 0 ? (
             <div className="p-12 text-center bg-white border border-border">
-              <p className="text-muted-foreground">No consultation requests have been submitted yet.</p>
+              <p className="text-muted-foreground">{searchQuery ? 'No consultations match your search.' : page > 0 ? 'No more consultations on this page.' : 'No consultation requests have been submitted yet.'}</p>
             </div>
         ) : filteredRequests.length === 0 ? (
             <div className="p-12 text-center bg-white border border-border">
@@ -198,7 +205,7 @@ export function QuoteRequestsList() {
                           <div className="flex items-center gap-4">
                             <div className="text-left md:text-right bg-muted/50 p-4 rounded-sm">
                               <p className="text-xs uppercase tracking-wider text-muted-foreground mb-1">Preferred Time</p>
-                              <p className="text-sm font-medium">{new Date(request.preferredDate).toLocaleDateString()} - {request.preferredTimeWindow}</p>
+                              <p className="text-sm font-medium">{new Date(request.preferredDate).toLocaleDateString('en-GB')} - {request.preferredTimeWindow}</p>
                             </div>
                             <div className="flex items-center gap-1">
                               <button
