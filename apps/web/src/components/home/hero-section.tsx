@@ -45,6 +45,7 @@ export function HeroSection() {
             </Link><InlineEditButton field="heroPrimaryLabel" label="collection button" value={settings.heroPrimaryLabel} /></div>
             <div className="inline-flex items-center"><Link
                 href="/checkout"
+                id="hero-booking-cta"
                 className="inline-flex items-center justify-center h-14 px-8
                 bg-[#B46A3C] hover:bg-[#B87A3E] text-white border border-[#B46A3C] transition-colors tracking-wide font-medium"
             >

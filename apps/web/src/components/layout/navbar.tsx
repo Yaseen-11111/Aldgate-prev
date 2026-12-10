@@ -10,13 +10,33 @@ export function Navbar() {
   const items = useQuoteStore((state) => state.items);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [showNavBooking, setShowNavBooking] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 20);
+    handleScroll();
     window.addEventListener('scroll', handleScroll);
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
+
+  useEffect(() => {
+    if (location !== '/') {
+      setShowNavBooking(true);
+      return;
+    }
+    const update = () => {
+      const heroButton = document.getElementById('hero-booking-cta');
+      setShowNavBooking(Boolean(heroButton && heroButton.getBoundingClientRect().bottom <= 80));
+    };
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [location]);
 
   useEffect(() => {
     if (window.location.hostname !== adminHost && !(import.meta.env.DEV && import.meta.env.MODE === 'preview-local')) return;
@@ -64,9 +84,11 @@ export function Navbar() {
                 Dashboard
               </Link>
             )}
-            <Link href="/checkout" className="hidden lg:inline-flex h-11 items-center  px-4 text-sm font-medium tracking-wide text-primary-foreground bg-[#B46A3C] hover:bg-[#B87A3E] transition-colors" onClick={closeMenu}>
-              Book a consultation
-            </Link>
+            {showNavBooking && !mobileMenuOpen && (
+              <Link href="/checkout" className="inline-flex h-10 sm:h-11 items-center px-3 sm:px-4 text-xs sm:text-sm font-medium tracking-wide text-white bg-[#B46A3C] hover:bg-[#B87A3E] transition-colors" onClick={closeMenu}>
+                <span className="sm:hidden">Book</span><span className="hidden sm:inline">Book a consultation</span>
+              </Link>
+            )}
             <Link href="/quote" aria-label={`Shopping cart, ${items.length} selected items`} className="group flex items-center gap-2" onClick={closeMenu}>
               <span className="text-sm font-medium tracking-wide hidden xl:inline-block group-hover:text-accent transition-colors">
                 Consultation
