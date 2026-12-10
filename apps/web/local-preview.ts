@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 
 type RecordData = Record<string, any>;
-type Preview = { followUps?: RecordData[]; notesHistory?: RecordData[]; settingsHistory?: RecordData[]; products: RecordData[]; gallery: RecordData[]; requests: RecordData[]; settings: RecordData; audit: RecordData[]; refreshedAt: string | null; importedAt: string | null };
+type Preview = { emailSettings?: RecordData; followUps?: RecordData[]; notesHistory?: RecordData[]; settingsHistory?: RecordData[]; products: RecordData[]; gallery: RecordData[]; requests: RecordData[]; settings: RecordData; audit: RecordData[]; refreshedAt: string | null; importedAt: string | null };
 const storePath = resolve(import.meta.dirname, '../../.local/preview-data.json');
 const isActiveRequest = (request: RecordData) => !['cancelled', 'completed'].includes(request.status);
 function slotConflict(requests: RecordData[], candidate: RecordData) {
@@ -89,6 +89,8 @@ export function localPreviewPlugin(): Plugin {
           return respond(res, 201, entry);
         }
         if (!authorized) return respond(res, 401, { error: 'Local admin sign-in required' });
+        if (path === '/api/admin/email-settings' && method === 'GET') return respond(res, 200, { sender: '', recipient: '', ...data.emailSettings, providerConfigured: false });
+        if (path === '/api/admin/email-settings' && method === 'PATCH') { const entry = await input(req); if (![entry.sender, entry.recipient].every(value => typeof value === 'string' && value.length <= 254 && /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(value.trim()))) return respond(res,400,{error:'Enter valid email addresses'}); data.emailSettings = {sender:entry.sender.trim(),recipient:entry.recipient.trim()}; save(data); return respond(res,200,{...data.emailSettings,providerConfigured:false}); }
         if (path === '/api/admin/follow-ups' && method === 'GET') return respond(res, 200, (data.followUps || []).flatMap(row => { const request = data.requests.find(item => item.id === row.consultation_id && isActiveRequest(item)); return request ? [{ ...row, name: request.name }] : []; }).sort((a,b) => a.due_date.localeCompare(b.due_date)).slice(0,100));
         const followUpMatch = path.match(/^\/api\/admin\/consultations\/(\d+)\/follow-up$/);
         if (followUpMatch) {

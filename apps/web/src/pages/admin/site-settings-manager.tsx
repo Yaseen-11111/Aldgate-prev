@@ -1,3 +1,4 @@
+import { EmailSettings } from './email-settings';
 import { SettingsHistory } from './edit-history';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -85,6 +86,8 @@ export function SiteSettingsManager() {
   };
 
   return (
+    <>
+    <EmailSettings />
     <form onSubmit={save} className="max-w-4xl space-y-8">
       <div>
         <h2 className="text-3xl font-serif mb-2">Website content</h2>
@@ -109,5 +112,6 @@ export function SiteSettingsManager() {
         {message && <p className="text-sm text-muted-foreground" role="status">{message}</p>}
       </div>
     </form>
+    </>
   );
 }

@@ -528,8 +528,9 @@ function escapeHtml(value: string): string {
 /** Sends the business notification after a booking is safely stored in D1. */
 async function sendBookingNotification(env: Env, booking: QuoteRequestRow): Promise<void> {
   const apiKey = env.RESEND_API_KEY?.trim();
-  const from = env.RESEND_FROM?.trim();
-  const recipient = env.BOOKING_NOTIFICATION_EMAIL?.trim();
+  const configured = await env.DB.prepare("SELECT sender, recipient FROM email_settings WHERE id = 1").first<{ sender: string; recipient: string }>();
+  const from = configured?.sender || env.RESEND_FROM?.trim();
+  const recipient = configured?.recipient || env.BOOKING_NOTIFICATION_EMAIL?.trim();
   if (!apiKey || !from || !recipient) {
     console.warn("Resend notification skipped because RESEND_API_KEY, RESEND_FROM, or BOOKING_NOTIFICATION_EMAIL is missing");
     throw new Error("Notification email configuration is incomplete");
@@ -611,6 +612,23 @@ async function handleApi(request: Request, env: Env, context: { waitUntil(task: 
 
   const url = new URL(request.url);
   const { pathname } = url;
+
+  if (pathname === "/api/admin/email-settings") {
+    const forbidden = await requireAdmin(request, env);
+    if (forbidden) return forbidden;
+    if (request.method === "GET") {
+      const saved = await env.DB.prepare("SELECT sender, recipient FROM email_settings WHERE id = 1").first<{ sender: string; recipient: string }>();
+      return json({ sender: saved?.sender || env.RESEND_FROM || '', recipient: saved?.recipient || env.BOOKING_NOTIFICATION_EMAIL || '', providerConfigured: !!env.RESEND_API_KEY?.trim() });
+    }
+    if (request.method === "PATCH") {
+      const input = await body(request) as { sender?: unknown; recipient?: unknown } | undefined;
+      const validEmail = (value: unknown): value is string => typeof value === 'string' && value.length <= 254 && /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(value.trim());
+      if (!validEmail(input?.sender) || !validEmail(input?.recipient)) return error("Enter a valid sender and receiving email address", 400);
+      await env.DB.prepare("INSERT INTO email_settings(id,sender,recipient) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET sender=excluded.sender,recipient=excluded.recipient,updated_at=CURRENT_TIMESTAMP").bind(input.sender.trim(),input.recipient.trim()).run();
+      await recordAuditEvent(request, env, 'updated', 'email settings', null);
+      return json({ sender: input.sender.trim(), recipient: input.recipient.trim(), providerConfigured: !!env.RESEND_API_KEY?.trim() });
+    }
+  }
 
   if (pathname === "/api/admin/follow-ups" && request.method === "GET") {
     const forbidden = await requireAdmin(request, env);
